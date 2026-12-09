@@ -1,5 +1,8 @@
 import fs from 'node:fs/promises'
 import { createWriteStream } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import os from 'node:os'
 import path from 'node:path'
 import { ZipArchive } from 'archiver'
@@ -136,6 +139,49 @@ function isFileDeliverable(plan = {}) {
 
 function isOtherType(type = '') {
     return /^(其它|其他)$/.test(String(type).trim())
+}
+
+const execFileAsync = promisify(execFile)
+const BROWSER_CANDIDATES = [
+    process.env.SCREENSHOT_BROWSER,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser'
+].filter(Boolean)
+
+async function findBrowser() {
+    for (const candidate of BROWSER_CANDIDATES) {
+        try {
+            await fs.access(candidate)
+            return candidate
+        } catch (e) {}
+    }
+    return null
+}
+
+// 用无头浏览器把 HTML 渲染成截图，失败时返回 null
+async function renderHtmlScreenshot(workdir, htmlName) {
+    const browser = await findBrowser()
+    if (!browser) return null
+    const output = path.join(workdir, 'page-screenshot.png')
+    try {
+        await execFileAsync(browser, [
+            '--headless=new',
+            '--disable-gpu',
+            '--hide-scrollbars',
+            '--no-sandbox',
+            '--window-size=1280,900',
+            '--virtual-time-budget=2000',
+            `--screenshot=${output}`,
+            pathToFileURL(path.join(workdir, htmlName)).href
+        ], { timeout: 60000 })
+        const stat = await fs.stat(output)
+        return stat.size > 0 ? output : null
+    } catch (e) {
+        return null
+    }
 }
 
 // 题干明确要求提交压缩包/文件时，按文件作业处理
@@ -509,6 +555,7 @@ async function solveFileQuestion(question, plan, { uploadFile, uploadImage, shar
 
         const uploaded = []
         const textFiles = []
+        const linkParts = []
         for (const name of names) {
             let buffer
             try {
@@ -520,14 +567,25 @@ async function solveFileQuestion(question, plan, { uploadFile, uploadImage, shar
             if (IMAGE_EXTENSIONS.has(ext)) {
                 if (!uploadImage) continue
                 const url = await uploadImage(buffer, path.basename(name))
-                parts.push(`<p><img src="${url}" class="ans-ued-img"></p>`)
+                linkParts.push(`<p><img src="${url}" class="ans-ued-img"></p>`)
                 continue
             }
             const file = await uploadFile(buffer, path.basename(name))
             uploaded.push(file)
             textFiles.push(name)
-            parts.push(`<p>提交文件：<a href="${file.url}" target="_blank">${escapeHtml(file.name)}</a></p>`)
+            linkParts.push(`<p>提交文件：<a href="${file.url}" target="_blank">${escapeHtml(file.name)}</a></p>`)
         }
+
+        // 网页类作业额外渲染一张页面截图，避免答案只有文字
+        const htmlName = textFiles.find(name => /\.html?$/i.test(name))
+        if (htmlName && uploadImage) {
+            const screenshot = await renderHtmlScreenshot(workdir, htmlName)
+            if (screenshot) {
+                const url = await uploadImage(await fs.readFile(screenshot), '页面截图.png')
+                parts.push(`<p><img src="${url}" class="ans-ued-img"></p>`)
+            }
+        }
+        parts.push(...linkParts)
 
         if (textFiles.length > 1 || (/zip|压缩包|压缩文件/i.test(question.text || '') && textFiles.length >= 1)) {
             const zipPath = await zipFiles(workdir, textFiles, '作业附件.zip')
