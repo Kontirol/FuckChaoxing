@@ -1,6 +1,7 @@
 import axios from 'axios'
 import qs from 'qs'
 import * as cheerio from 'cheerio'
+import { commonHeaders } from './headers.js'
 
 const url = "https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork"
 
@@ -14,30 +15,9 @@ const params = {
     'enc': '897eaa5c7816207a21a2e73e5ccf98d8'
 }
 
-const headers = {
-    'accept': 'text/html, */*; q=0.01',
-    'accept-encoding': 'gzip, deflate, br, zstd',
-    'accept-language': 'zh-CN,zh;q=0.9',
-    'cache-control': 'no-cache',
-    'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-    'cookie': '',
-    'origin': 'https://mooc2-ans.chaoxing.com',
-    'pragma': 'no-cache',
-    'referer': 'https://mooc2-ans.chaoxing.com/visit/interaction?s=9ad48a153fe799dc5674236f75cc064c',
-    'sec-ch-ua': '"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"',
-    'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua-platform': '"Windows"',
-    'sec-fetch-dest': 'empty',
-    'sec-fetch-mode': 'cors',
-    'sec-fetch-site': 'same-origin',
-    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
-    'x-requested-with': 'XMLHttpRequest'
-}
-
-
 try {
     const res = await axios.get(url, {
-        headers,
+        headers:commonHeaders,
         params,
         responseType: 'text'
     })
