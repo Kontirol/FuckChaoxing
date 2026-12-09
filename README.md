@@ -71,7 +71,15 @@ SANDBOX = local
 
 ### 登录
 
-本工具使用 Cookie 登录，不处理账号密码和验证码。
+推荐用扫码登录：
+
+```bash
+node index.js login --qr
+```
+
+命令会打开二维码图片，用学习通 App 扫码并在手机上确认即可。二维码过期会自动刷新，成功后登录态直接写入 `.session.json`，并自动验证课程列表。
+
+也支持手动粘贴 Cookie：
 
 1. 浏览器登录超星学习通，打开任意课程页面
 2. F12 → Network → 任意请求 → 复制请求头里的完整 `Cookie`
@@ -154,6 +162,7 @@ utilis/
   api.js              课程/作业列表、作业详情解析
   submit.js           表单组装、草稿保存、提交、图片/附件上传
   session.js          Cookie 持久化与 Set-Cookie 吸收
+  qrlogin.js          扫码登录（二维码获取、状态轮询、Cookie 写入）
   http.js             axios 实例与请求/响应拦截器
   headers.js          通用请求头（不要在此写 Cookie）
 agent/

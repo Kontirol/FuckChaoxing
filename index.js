@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 import { getCourses, getWorks, getWorkDetail } from './utilis/api.js'
 import { saveWork, submitWork } from './utilis/submit.js'
 import { setCookie, sessionInfo } from './utilis/session.js'
+import { qrLogin } from './utilis/qrlogin.js'
 import { solveTask } from './agent/pipeline.js'
 import { planWork } from './agent/planner.js'
 import { isLLMConfigured, llmInfo } from './agent/llm.js'
@@ -17,7 +18,7 @@ const USAGE = `用法：
   node index.js detail <taskUrl> [--json]            作业详情
   node index.js solve <taskUrl> [--save|--submit] [--json]
   node index.js auto --course <课程ID> [--limit N] [--submit] [--json]
-  node index.js login --cookie "<cookie>" | --cookie-file <文件>
+  node index.js login --qr | --cookie "<cookie>" | --cookie-file <文件>
   node index.js session [--json]
 
 说明：
@@ -231,6 +232,20 @@ async function showLogin() {
     console.log(`登录态已更新，可访问 ${courses.length} 门课程`)
 }
 
+async function showQrLogin() {
+    console.log('\n正在获取二维码…')
+    const result = await qrLogin({
+        onQr: file => console.log(`二维码已保存并打开：${file}`),
+        onStatus: (state, nickname) => {
+            if (state === 'scanned') console.log(`已扫描：${nickname}，请在手机上确认登录`)
+            else if (state === 'expired') console.log('二维码已过期，已自动刷新')
+        }
+    })
+    const courses = await getCourses()
+    console.log(`扫码登录成功${result.nickname ? `（${result.nickname}）` : ''}，登录态已保存`)
+    console.log(`验证通过，可访问 ${courses.length} 门课程`)
+}
+
 async function interactiveMain() {
     console.log('===== 超星学习通作业工具 =====')
     try {
@@ -241,6 +256,7 @@ async function interactiveMain() {
             console.log('4. 生成作业规划')
             console.log('5. 求解作业（可保存或提交）')
             console.log('6. 更新登录 Cookie')
+            console.log('7. 扫码登录')
             console.log('0. 退出')
             const choice = await ask('请选择操作：')
             try {
@@ -259,6 +275,8 @@ async function interactiveMain() {
                     await showSolve()
                 } else if (choice === '6') {
                     await showLogin()
+                } else if (choice === '7') {
+                    await showQrLogin()
                 } else {
                     console.log('无效的选项')
                 }
@@ -404,11 +422,26 @@ async function cmdAuto(values) {
 }
 
 async function cmdLogin(values) {
+    if (values.qr) {
+        console.log('正在获取二维码…')
+        const result = await qrLogin({
+            onQr: file => console.log(`二维码已保存并打开：${file}`),
+            onStatus: (state, nickname) => {
+                if (state === 'scanned') console.log(`已扫描：${nickname}，请在手机上确认登录`)
+                else if (state === 'expired') console.log('二维码已过期，已自动刷新')
+            }
+        })
+        const courses = await getCourses()
+        console.log(`扫码登录成功${result.nickname ? `（${result.nickname}）` : ''}，登录态已保存：${sessionInfo().file}`)
+        console.log(`验证通过，可访问 ${courses.length} 门课程`)
+        return
+    }
+
     let cookie = values.cookie
     if (!cookie && values['cookie-file']) {
         cookie = fs.readFileSync(values['cookie-file'], 'utf8').trim()
     }
-    if (!cookie) throw new Error('用法：login --cookie "<cookie>" 或 --cookie-file <文件>')
+    if (!cookie) throw new Error('用法：login --qr，或 login --cookie "<cookie>" / --cookie-file <文件>')
     setCookie(cookie)
 
     const courses = await getCourses()
@@ -463,6 +496,7 @@ async function main() {
                 course: { type: 'string' },
                 class: { type: 'string' },
                 cookie: { type: 'string' },
+                qr: { type: 'boolean', default: false },
                 'cookie-file': { type: 'string' },
                 limit: { type: 'string' },
                 help: { type: 'boolean', default: false }
