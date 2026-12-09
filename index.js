@@ -14,10 +14,10 @@ import { isLLMConfigured, llmInfo } from './agent/llm.js'
 const USAGE = `用法：
   node index.js                                      交互模式
   node index.js courses [--json]                     课程列表
-  node index.js works --course <课程ID> [--class <班级ID>] [--json]
+  node index.js works --course <课程ID或名称> [--class <班级ID>] [--json]
   node index.js detail <taskUrl> [--json]            作业详情
   node index.js solve <taskUrl> [--save|--submit] [--json]
-  node index.js auto --course <课程ID> [--limit N] [--submit] [--json]
+  node index.js auto --course <课程ID或名称> [--limit N] [--submit] [--json]
   node index.js login --qr | --cookie "<cookie>" | --cookie-file <文件>
   node index.js session [--json]
 
@@ -98,12 +98,12 @@ async function selectCourse() {
         return null
     }
     console.log('')
-    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name}`))
-    const index = Number(await ask('请输入课程编号（回车返回）：'))
+    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
+    const index = Number(await ask('请输入课程序号（回车返回）：'))
     if (!index) return null
     const course = courses[index - 1]
     if (!course) {
-        console.log('课程编号无效')
+        console.log('课程序号无效')
         return null
     }
     return course
@@ -124,6 +124,7 @@ async function selectWork(course) {
         console.log('作业编号无效')
         return null
     }
+    console.log(`作业链接：${work.taskUrl}`)
     return work
 }
 
@@ -264,7 +265,7 @@ async function interactiveMain() {
                 if (choice === '1') {
                     const courses = await loadCourses()
                     console.log('')
-                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name}`))
+                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
                 } else if (choice === '2') {
                     await showWorks()
                 } else if (choice === '3') {
@@ -292,13 +293,17 @@ async function interactiveMain() {
 // ---------- 非交互命令 ----------
 
 async function resolveCourse(values) {
-    if (!values.course) throw new Error('缺少参数 --course <课程ID>')
+    if (!values.course) throw new Error('缺少参数 --course <课程ID或课程名>')
     const courses = await getCourses()
-    const matched = courses.filter(course =>
-        course.courseId === String(values.course) &&
-        (!values.class || course.classId === String(values.class))
-    )
-    if (!matched.length) throw new Error(`未找到课程 ${values.course}`)
+    const keyword = String(values.course)
+    const matched = courses.filter(course => {
+        const hit = course.courseId === keyword || course.name.includes(keyword)
+        return hit && (!values.class || course.classId === String(values.class))
+    })
+    if (!matched.length) throw new Error(`未找到课程 ${keyword}`)
+    if (matched.length > 1) {
+        throw new Error(`匹配到多个课程，请改用课程ID：${matched.map(course => `${course.name}(${course.courseId})`).join('、')}`)
+    }
     return matched[0]
 }
 

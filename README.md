@@ -102,8 +102,10 @@ node index.js
 # 课程列表
 node index.js courses
 
-# 某门课的作业列表（课程ID可从上一命令获取）
+# 某门课的作业列表（--course 支持课程ID或课程名）
 node index.js works --course 268315263
+# 也可以直接写课程名
+node index.js works --course "AI新技术"
 
 # 作业详情（解析题干、选项、图片、附件、填空数量）
 node index.js detail "<taskUrl>"
