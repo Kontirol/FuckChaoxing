@@ -94,32 +94,52 @@ async function getWorkEnc(course) {
 // 获取某课程的作业列表
 export async function getWorks(course) {
     const enc = await getWorkEnc(course)
-    const res = await http.get(`${HOST}/mooc2/work/list`, {
-        headers: commonHeaders,
-        params: {
-            courseId: course.courseId,
-            classId: course.classId,
-            cpi: course.cpi,
-            ut: 's',
-            t: Date.now(),
-            enc
-        },
-        responseType: 'text'
-    })
-
-    const $ = cheerio.load(res.data)
-    const works = []
-    $('.bottomList ul li').each((_, el) => {
-        const $el = $(el)
-        const taskUrl = $el.attr('data')
-        if (!taskUrl) return
-        works.push({
-            name: $el.find('.right-content .overHidden2').text().trim(),
-            status: $el.find('.right-content .status').text().trim(),
-            taskUrl
+    const fetchPage = async (pageNum) => {
+        const res = await http.get(`${HOST}/mooc2/work/list`, {
+            headers: commonHeaders,
+            params: {
+                courseId: course.courseId,
+                classId: course.classId,
+                cpi: course.cpi,
+                ut: 's',
+                t: Date.now(),
+                enc,
+                ...(pageNum > 1 ? { pageNum } : {})
+            },
+            responseType: 'text'
         })
+
+        const $ = cheerio.load(res.data)
+        const works = []
+        $('.bottomList ul li').each((_, el) => {
+            const $el = $(el)
+            const taskUrl = $el.attr('data')
+            if (!taskUrl) return
+            works.push({
+                name: $el.find('.right-content .overHidden2').text().trim(),
+                status: $el.find('.right-content .status').text().trim(),
+                taskUrl
+            })
+        })
+
+        // 分页脚本里带总页数：pageNum : 2
+        const totalPages = Number((res.data.match(/pageNum\s*:\s*(\d+)/) || [])[1] || 1)
+        return { works, totalPages }
+    }
+
+    const first = await fetchPage(1)
+    const all = [...first.works]
+    for (let page = 2; page <= first.totalPages; page++) {
+        const { works } = await fetchPage(page)
+        all.push(...works)
+    }
+
+    const seen = new Set()
+    return all.filter(work => {
+        if (seen.has(work.taskUrl)) return false
+        seen.add(work.taskUrl)
+        return true
     })
-    return works
 }
 
 // 打开作业页：自动跟随 task 跳转，已交进 view，未交进 dowork
