@@ -1,15 +1,30 @@
 {
-  "name": "chaoxing",
+  "name": "chaoxing-helper",
   "version": "1.0.0",
-  "description": "",
+  "description": "超星学习通作业自动化工具：解析作业、调用大模型作答、保存草稿或提交",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js",
+    "test": "node --test"
   },
-  "keywords": [],
+  "keywords": [
+    "chaoxing",
+    "mooc",
+    "homework",
+    "automation",
+    "llm",
+    "nodejs"
+  ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kontirol/FuckChaoxing.git"
+  },
   "dependencies": {
     "axios": "^1.22.0",
     "cheerio": "^1.2.0",

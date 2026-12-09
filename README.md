@@ -1,5 +1,8 @@
 # 超星学习通作业助手
 
+[![CI](https://github.com/Kontirol/FuckChaoxing/actions/workflows/ci.yml/badge.svg)](https://github.com/Kontirol/FuckChaoxing/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 一个基于 Node.js 的超星学习通作业自动化工具：解析作业内容，调用大模型作答，支持保存草稿或直接提交。选择题、判断题、填空题、简答题（含代码/图表）已经跑通，程序题可生成代码与说明。
 
 > **免责声明**
@@ -33,7 +36,11 @@ cd <repo-name>
 npm install
 ```
 
-在项目根目录创建 `.env`：
+复制配置模板并填写：
+
+```bash
+cp .env.example .env
+```
 
 ```dotenv
 LLM_BASE_URL = https://api.deepseek.com
@@ -149,6 +156,15 @@ agent/
 | 程序题 | 部分支持 | 生成完整代码和说明，无法验证真实工程运行 |
 | 实践类作业（网页/JS/图像处理） | 暂不支持 | 需要生成文件并作为附件提交 |
 
+## 开发与测试
+
+```bash
+npm start   # 交互模式
+npm test    # 单元测试（node:test）
+```
+
+CI 配置在 `.github/workflows/ci.yml`，会做语法检查和单元测试。
+
 ## 路线图
 
 欢迎认领以下方向：
@@ -157,11 +173,12 @@ agent/
 - [ ] 支持更多题型：连线题、排序题、阅读理解、计算题等
 - [ ] 处理“详情抓不到题目”的作业页面（iframe、任务点限制等）
 - [ ] 提交前答案预检、失败重试和更清晰的错误提示
-- [ ] 增加单元测试与 CI（解析、答案归一化、表单组装优先）
-- [ ] 增加 `.env.example`、LICENSE、CONTRIBUTING 等仓库基础文件
+- [ ] 补充解析和表单组装的单元测试，提高覆盖率
 - [ ] 英文文档和更多使用示例
 
 ## 参与贡献
+
+完整流程和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 1. Fork 本仓库，从 `main` 拉出分支：`feat/xxx`、`fix/xxx`、`docs/xxx`
 2. 安装依赖：`npm install`
@@ -183,4 +200,4 @@ agent/
 
 ## License
 
-ISC，与 `package.json` 保持一致。正式开源前建议补充 `LICENSE` 文件。
+MIT，见 [LICENSE](LICENSE)。
