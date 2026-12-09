@@ -93,6 +93,31 @@ const escapeHtml = (value) => String(value)
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
 
+const escapeAttr = (value) => escapeHtml(value)
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+
+// 与超星编辑器附件卡片一致的结构，网页端和手机端都能显示成文件
+function buildAttachmentHtml(file) {
+    const ext = (file.name.split('.').pop() || '').toLowerCase()
+    const meta = {
+        objectid: file.objectId,
+        name: file.name,
+        type: ext,
+        size: String(file.size || '')
+    }
+    const name = Buffer.from(encodeURIComponent(JSON.stringify(meta)), 'utf8').toString('base64')
+    return '<div class="editor-iframe" contenteditable="false">'
+        + '<iframe frameborder="0" scrolling="no" src="/ananas/common-modules/attachment/insertCloud.html"'
+        + ' class="attach-iframe" module="insertAttach"'
+        + ` objectid="${escapeAttr(file.objectId)}"`
+        + ` filename="${escapeAttr(file.name)}"`
+        + ` filetype="${escapeAttr(ext)}"`
+        + ` filesize="${escapeAttr(String(file.size || ''))}"`
+        + ` name="${name}"`
+        + ' style="display: block; max-width: 620px; width: 100%; height: 74px;"></iframe></div>'
+}
+
 function sanitizeFilename(name, fallback) {
     const base = path.basename(String(name || '')).replace(/[<>:"|?*\x00-\x1f]/g, '_')
     return base || fallback
@@ -573,7 +598,9 @@ async function solveFileQuestion(question, plan, { uploadFile, uploadImage, shar
             const file = await uploadFile(buffer, path.basename(name))
             uploaded.push(file)
             textFiles.push(name)
-            linkParts.push(`<p>提交文件：<a href="${file.url}" target="_blank">${escapeHtml(file.name)}</a></p>`)
+            linkParts.push(file.objectId
+                ? buildAttachmentHtml(file)
+                : `<p>提交文件：<a href="${file.url}" target="_blank">${escapeHtml(file.name)}</a></p>`)
         }
 
         // 网页类作业额外渲染一张页面截图，避免答案只有文字
