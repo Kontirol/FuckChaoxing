@@ -98,7 +98,7 @@ async function selectCourse() {
         return null
     }
     console.log('')
-    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId}/${c.classId})`))
+    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
     const index = Number(await ask('请输入课程序号（回车返回）：'))
     if (!index) return null
     const course = courses[index - 1]
@@ -265,7 +265,7 @@ async function interactiveMain() {
                 if (choice === '1') {
                     const courses = await loadCourses()
                     console.log('')
-                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId}/${c.classId})`))
+                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
                 } else if (choice === '2') {
                     await showWorks()
                 } else if (choice === '3') {
@@ -314,7 +314,7 @@ async function cmdCourses(values) {
         return
     }
     courses.forEach((course, index) => {
-        console.log(`${index + 1}. ${course.name} (${course.courseId}/${course.classId})`)
+        console.log(`${index + 1}. ${course.name} (${course.courseId})`)
     })
 }
 
