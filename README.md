@@ -3,7 +3,7 @@
 [![CI](https://github.com/Kontirol/FuckChaoxing/actions/workflows/ci.yml/badge.svg)](https://github.com/Kontirol/FuckChaoxing/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-一个基于 Node.js 的超星学习通作业自动化工具：解析作业内容，调用大模型作答，支持保存草稿或直接提交。选择题、判断题、填空题、简答题（含代码/图表）已经跑通，程序题可生成代码与说明。
+一个基于 Node.js 的超星学习通作业自动化工具：解析作业内容，调用大模型作答，支持保存草稿或直接提交。选择题、判断题、填空题、简答题（含代码/图表）、文件类作业（网页/Word/PPT/PDF/zip）已经跑通，程序题可生成代码与说明。
 
 > **免责声明**
 > 本项目仅用于个人学习、自动化脚本研究与技术交流。请遵守所在学校的规章制度和超星平台的服务条款，不要用于代写、作弊或其他违规用途。使用本工具产生的一切后果由使用者自行承担。
@@ -23,6 +23,23 @@
 - 输出方式：仅打印答案、保存草稿、正式提交
 - 交互式菜单 + 非交互命令，方便脚本化
 
+## 项目进度
+
+已完成并实测：
+
+- 选择题/判断题：整份作业自动作答并提交，实测 100 分
+- 图表类简答：沙箱运行代码、生成图片并上传，多份作业已提交
+- 填空题：多空写入与草稿回读验证通过
+- 文件类作业：网页作业生成 HTML 并自动渲染截图；附件以超星附件卡片（`attach-iframe`）形式嵌入，网页端和手机端都能正常显示
+- Word / PPT / PDF：已验证能生成有效文件（中文排版正常，PDF 可留出盖章位置），并作为附件提交
+
+仍在完善：
+
+- 部分作业打开后解析不到题目，可能与 iframe、章节任务点限制有关
+- 音频、弹奏、口语类作业无法自动完成
+- 图像处理类只能生成合成图片，不能替代真实的 PS 操作
+- Docker 模式默认不联网，docx/pptx/pdf 依赖需要预装到镜像或放开 `SANDBOX_NETWORK`
+
 ## 环境要求
 
 - Node.js >= 20.12（推荐 22 LTS，项目使用 ESM 和 `process.loadEnvFile`）
@@ -32,8 +49,8 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/<your-name>/<repo-name>.git
-cd <repo-name>
+git clone https://github.com/Kontirol/FuckChaoxing.git
+cd FuckChaoxing
 npm install
 ```
 
@@ -122,6 +139,7 @@ node index.js auto --course 268315263 --limit 5
                  ├─ 选择题/判断题 ──► 批量作答
                  ├─ 填空题       ──► 按空逐个作答
                  ├─ 程序题       ──► 生成说明和代码
+                 ├─ 文件类作业   ──► 生成文件/截图，上传附件
                  └─ 简答题       ──► 文本 / 代码沙箱 + 图片上传
                                       │
                                       ▼
@@ -141,7 +159,7 @@ utilis/
 agent/
   llm.js              OpenAI 兼容接口、图片输入、JSON 解析
   planner.js          逐题规划，选择题/填空题/程序题跳过
-  solver.js           选择题批量、填空、简答、程序题、代码题求解
+  solver.js           选择题批量、填空、简答、程序题、代码题、文件作业求解
   sandbox.js          Docker / 本地代码执行
   pipeline.js         详情 → 规划 → 求解 → 答案汇总
 ```
@@ -156,6 +174,8 @@ agent/
 | 简答题（代码/图表） | 已支持 | 沙箱运行，生成图片并上传 |
 | 程序题 | 部分支持 | 生成完整代码和说明，无法验证真实工程运行 |
 | 文件类作业（网页/JS/Word/PPT/PDF/zip） | 已支持 | 生成文件、上传附件并嵌入答案，多文件自动打包 |
+| 音频 / 弹奏 / 口语 | 未支持 | 需要真实录音，程序无法替代 |
+| 图像处理（PS） | 部分支持 | 能合成图片，但不等于真实的图层/蒙版操作 |
 
 ## 开发与测试
 
@@ -168,17 +188,27 @@ CI 配置在 `.github/workflows/ci.yml`，会做语法检查和单元测试。
 
 ## 路线图
 
-欢迎认领以下方向：
+欢迎认领以下方向，括号里是建议的 Issue 标签：
 
-- [ ] 支持更多题型：连线题、排序题、阅读理解、计算题等
-- [ ] 处理“详情抓不到题目”的作业页面（iframe、任务点限制等）
-- [ ] 提交前答案预检、失败重试和更清晰的错误提示
-- [ ] 补充解析和表单组装的单元测试，提高覆盖率
-- [ ] 英文文档和更多使用示例
+- [x] 文件类作业附件上传（网页/Word/PPT/PDF/zip）
+- [x] 网页类作业自动渲染截图
+- [ ] 排查“打开后解析不到题目”的作业页面（`help wanted`）
+- [ ] 构建预装 `python-docx`、`python-pptx`、`reportlab` 的 Docker 镜像（`help wanted`）
+- [ ] 支持更多题型：连线题、排序题、阅读理解、计算题（`enhancement`）
+- [ ] 音频/口语类作业的上传与作答（`enhancement`）
+- [ ] 提交前答案预检、失败重试和更清晰的错误提示（`enhancement`）
+- [ ] 补充解析和表单组装的单元测试，提高覆盖率（`good first issue`）
+- [ ] 英文文档和更多使用示例（`good first issue`）
 
 ## 参与贡献
 
-完整流程和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+完整流程和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)。无论你是想修 bug、加题型，还是只改文档，都欢迎提交 PR。
+
+第一次参与可以从这些任务开始：
+
+- 补充使用示例或英文 README（`good first issue`）
+- 为作业详情解析写 HTML fixture 测试（`good first issue`）
+- 认领上面路线图里标注 `help wanted` 的条目，在 Issue 下留言即可
 
 1. Fork 本仓库，从 `main` 拉出分支：`feat/xxx`、`fix/xxx`、`docs/xxx`
 2. 安装依赖：`npm install`
