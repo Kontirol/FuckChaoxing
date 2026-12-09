@@ -107,6 +107,9 @@ node index.js works --course 268315263
 # 也可以直接写课程名
 node index.js works --course "AI新技术"
 
+# 同名课程（甚至课程ID相同）用班级ID区分
+node index.js works --course 262947508 --class 145139545
+
 # 作业详情（解析题干、选项、图片、附件、填空数量）
 node index.js detail "<taskUrl>"
 

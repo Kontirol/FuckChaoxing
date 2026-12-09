@@ -98,7 +98,7 @@ async function selectCourse() {
         return null
     }
     console.log('')
-    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
+    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId}/${c.classId})`))
     const index = Number(await ask('请输入课程序号（回车返回）：'))
     if (!index) return null
     const course = courses[index - 1]
@@ -265,7 +265,7 @@ async function interactiveMain() {
                 if (choice === '1') {
                     const courses = await loadCourses()
                     console.log('')
-                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId})`))
+                    courses.forEach((c, i) => console.log(`${i + 1}. ${c.name} (${c.courseId}/${c.classId})`))
                 } else if (choice === '2') {
                     await showWorks()
                 } else if (choice === '3') {
@@ -302,7 +302,7 @@ async function resolveCourse(values) {
     })
     if (!matched.length) throw new Error(`未找到课程 ${keyword}`)
     if (matched.length > 1) {
-        throw new Error(`匹配到多个课程，请改用课程ID：${matched.map(course => `${course.name}(${course.courseId})`).join('、')}`)
+        throw new Error(`匹配到多个课程，请改用课程ID+班级ID：${matched.map(course => `${course.name}(${course.courseId}/${course.classId})`).join('、')}`)
     }
     return matched[0]
 }
