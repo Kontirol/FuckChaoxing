@@ -61,6 +61,7 @@ const SYSTEM_PROMPT = `你是作业规划助手。根据题目和附件，判断
 - 题目图片会作为图片输入一起提供，请直接阅读图片里的题目、代码或表格。
 - 需要写代码、跑程序、处理数据文件、生成图表的一律 needCode=true。
 - 要求提交 PPT/PDF/Word 的，deliverable 对应选择 pptx/pdf/docx。
+- 要求提交网页、代码工程、压缩包等文件作业的，deliverable 选 files。
 - 只要求文字作答的选 text，要求画图/截图的选 image。
 - answerFormat 只描述答案内容；学生作业以纯文字为主，不要建议标题、加粗、列表等排版。
 - 附件内容优先参考，不要臆造附件里的数据。`
@@ -107,7 +108,7 @@ export async function planQuestion(question, { sharedImages = [] } = {}) {
         }
     ])
     const plan = parseJson(content)
-    const deliverables = ['text', 'image', 'docx', 'pptx', 'pdf', 'code']
+    const deliverables = ['text', 'image', 'docx', 'pptx', 'pdf', 'code', 'files']
 
     return {
         goal: String(plan.goal || ''),

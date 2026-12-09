@@ -1,5 +1,5 @@
 import { getWorkDetail } from '../utilis/api.js'
-import { uploadAnswerImage } from '../utilis/submit.js'
+import { uploadAnswerFile, uploadAnswerImage } from '../utilis/submit.js'
 import { planWork } from './planner.js'
 import { solveWork } from './solver.js'
 
@@ -11,7 +11,8 @@ export async function solveTask(taskUrl, { onPlanProgress, onSolveProgress } = {
     const planResult = await planWork(detail, { onProgress: onPlanProgress })
     const solveResult = await solveWork(detail, planResult, {
         onProgress: onSolveProgress,
-        uploadImage: (buffer, filename) => uploadAnswerImage(taskUrl, buffer, filename)
+        uploadImage: (buffer, filename) => uploadAnswerImage(taskUrl, buffer, filename),
+        uploadFile: (buffer, filename) => uploadAnswerFile(taskUrl, buffer, filename)
     })
 
     const answers = {}

@@ -135,3 +135,62 @@ export async function uploadAnswerImage(taskUrl, buffer, filename) {
     }
     return data.url
 }
+
+const FILE_MIME = {
+    txt: 'text/plain',
+    md: 'text/markdown',
+    html: 'text/html',
+    htm: 'text/html',
+    css: 'text/css',
+    js: 'text/javascript',
+    json: 'application/json',
+    py: 'text/x-python',
+    java: 'text/x-java-source',
+    sql: 'application/sql',
+    zip: 'application/zip',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ppt: 'application/vnd.ms-powerpoint',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    pdf: 'application/pdf',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif'
+}
+
+// 上传任意附件，返回 { url, name, objectId, size }
+export async function uploadAnswerFile(taskUrl, buffer, filename) {
+    const { $, detailUrl } = await resolveWorkPage(taskUrl)
+    if (detailUrl.includes('/work/view')) throw new Error('已提交作业不能上传附件')
+
+    const uploadEnc = $('#uploadEnc').val()
+    const uid = $('#userId').val()
+    const timestamp = $('#uploadTimeStamp').val() || Date.now()
+    if (!uploadEnc || !uid) throw new Error('作业页面缺少上传参数')
+
+    const ext = (filename.split('.').pop() || '').toLowerCase()
+    const form = new FormData()
+    form.append('upfile', new Blob([buffer], { type: FILE_MIME[ext] || 'application/octet-stream' }), filename)
+
+    const res = await fetch(`https://mooc1.chaoxing.com/upload-ans/ueditorupload/attachment?t=${timestamp}&enc2=${uploadEnc}&uid=${uid}&uploadtype=work`, {
+        method: 'POST',
+        headers: {
+            cookie: getCookie(),
+            'user-agent': commonHeaders['user-agent'],
+            origin: 'https://mooc1.chaoxing.com',
+            referer: detailUrl
+        },
+        body: form
+    })
+    const data = await res.json().catch(() => null)
+    if (!data || data.state !== 'SUCCESS' || !data.url) {
+        throw new Error(`附件上传失败：${JSON.stringify(data).slice(0, 200)}`)
+    }
+    return {
+        url: data.url.startsWith('http') ? data.url : `${HOST}${data.url}`,
+        name: data.original || filename,
+        objectId: data.objectid || data.objectId || '',
+        size: Number(data.size) || buffer.length
+    }
+}

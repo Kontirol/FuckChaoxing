@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises'
+import { createWriteStream } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { ZipArchive } from 'archiver'
 import { http } from '../utilis/http.js'
 import { chat, parseJson, userContent } from './llm.js'
 import { collectAttachments, collectWorkImages, isBlankType, isChoiceType, isProgramType } from './planner.js'
@@ -64,6 +66,25 @@ const PROGRAM_SYSTEM_PROMPT = `你是学生，正在做程序题。题目给出�
 - 不要写“解题思路”“步骤”“总结”这类标题，不要客套话。
 - 题目图片会作为图片输入一起提供，请直接阅读。`
 
+const FILE_SYSTEM_PROMPT = `你是学生，正在完成一份需要提交文件的作业。根据题目要求直接生成可提交的文件。
+只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{
+  "language": "python",
+  "setup": "安装依赖的命令，没有就填空字符串",
+  "files": { "index.html": "完整文件内容" },
+  "command": "运行命令，没有就填空字符串",
+  "deliverables": ["index.html"],
+  "explanation": "一两句话说明做了什么"
+}
+要求：
+- 网页、CSS、JavaScript 等源码类作业：直接把文件内容写进 files，command 留空，deliverables 列出要提交的文件。
+- Word/PPT/PDF：files 里放 Python 脚本（使用 python-docx / python-pptx / reportlab），command 运行脚本，deliverables 写生成出来的文件名。
+- 所有文件写到当前工作目录，不要使用绝对路径。
+- 代码必须能非交互运行，不要使用 input()、plt.show() 等阻塞调用。
+- deliverables 必须和实际文件名一致，不要列出不存在的文件。
+- 不要使用 Markdown 代码围栏。
+- 题目图片会作为图片输入一起提供，请直接阅读。`
+
 const escapeHtml = (value) => String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -72,6 +93,54 @@ const escapeHtml = (value) => String(value)
 function sanitizeFilename(name, fallback) {
     const base = path.basename(String(name || '')).replace(/[<>:"|?*\x00-\x1f]/g, '_')
     return base || fallback
+}
+
+// 保留子目录的相对路径，拒绝越界路径
+function safeRelativePath(name, fallback) {
+    const relative = String(name || '').replace(/\\/g, '/').replace(/^\/+/, '').trim()
+    const parts = relative.split('/')
+    if (!relative || parts.some(part => !part || part === '.' || part === '..')) return fallback
+    return relative
+}
+
+async function writeFiles(workdir, files) {
+    for (const [name, content] of Object.entries(files || {})) {
+        const target = path.resolve(workdir, name)
+        const relative = path.relative(workdir, target)
+        if (relative.startsWith('..') || path.isAbsolute(relative)) {
+            throw new Error(`非法文件名：${name}`)
+        }
+        await fs.mkdir(path.dirname(target), { recursive: true })
+        await fs.writeFile(target, String(content), 'utf8')
+    }
+}
+
+async function zipFiles(workdir, names, zipName) {
+    const outputPath = path.join(workdir, zipName)
+    await new Promise((resolve, reject) => {
+        const output = createWriteStream(outputPath)
+        const archive = new ZipArchive({ zlib: { level: 9 } })
+        output.on('close', resolve)
+        output.on('error', reject)
+        archive.on('error', reject)
+        archive.pipe(output)
+        for (const name of names) archive.file(path.join(workdir, name), { name })
+        archive.finalize()
+    })
+    return outputPath
+}
+
+function isFileDeliverable(plan = {}) {
+    return ['docx', 'pptx', 'pdf', 'zip', 'files'].includes(String(plan.deliverable || ''))
+}
+
+function isOtherType(type = '') {
+    return /^(其它|其他)$/.test(String(type).trim())
+}
+
+// 题干明确要求提交压缩包/文件时，按文件作业处理
+function wantsFileSubmission(text = '') {
+    return /(zip|压缩包|压缩文件)/i.test(String(text)) && /提交|上传/.test(String(text))
 }
 
 async function downloadAttachments(question, workdir) {
@@ -365,6 +434,123 @@ async function solveCodeQuestion(question, plan, { uploadImage, sharedImages = [
     }
 }
 
+async function requestFileSpec(question, plan, availableFiles, feedback, sharedImages = []) {
+    const attachments = await collectAttachments(question)
+    const images = [...new Set([...sharedImages, ...(question.images || [])])]
+    const content = await chat([
+        { role: 'system', content: FILE_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: await userContent(JSON.stringify({
+                questionType: question.type,
+                questionText: question.text,
+                images: question.images || [],
+                sharedImages,
+                attachments,
+                availableFiles,
+                plan,
+                previousError: feedback || undefined
+            }, null, 2), images)
+        }
+    ])
+    const spec = parseJson(content)
+    const files = {}
+    for (const [name, code] of Object.entries(spec.files || {})) {
+        files[safeRelativePath(name, 'file.txt')] = String(code)
+    }
+    if (!Object.keys(files).length) throw new Error('模型没有返回要提交的文件')
+    const deliverables = (Array.isArray(spec.deliverables) ? spec.deliverables : [])
+        .map(name => safeRelativePath(name, ''))
+        .filter(Boolean)
+    return {
+        language: String(spec.language || plan.language || 'python').toLowerCase(),
+        setup: String(spec.setup || '').trim(),
+        files,
+        command: String(spec.command || '').trim(),
+        deliverables,
+        explanation: String(spec.explanation || '').trim()
+    }
+}
+
+// 需要提交文件的作业：生成文件、必要时执行脚本，上传附件并嵌入答案
+async function solveFileQuestion(question, plan, { uploadFile, uploadImage, sharedImages = [] } = {}) {
+    if (!uploadFile) throw new Error('缺少附件上传能力')
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cx-file-'))
+    try {
+        const availableFiles = await downloadAttachments(question, workdir)
+
+        let spec
+        let run = null
+        let feedback = ''
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            spec = await requestFileSpec(question, plan, availableFiles, feedback, sharedImages)
+            await writeFiles(workdir, spec.files)
+            if (!spec.command) break
+            run = await runInSandbox({
+                language: spec.language,
+                files: {},
+                setup: spec.setup,
+                command: spec.command,
+                workdir
+            })
+            if (run.exitCode === 0) break
+            feedback = `exit=${run.exitCode}${run.timedOut ? '（超时）' : ''}\nstdout:\n${run.stdout.slice(-2000)}\nstderr:\n${run.stderr.slice(-2000)}`
+        }
+
+        if (run && run.exitCode !== 0) {
+            throw new Error(`生成文件失败：${(run.stderr || run.stdout || '未知错误').slice(0, 500)}`)
+        }
+
+        const names = spec.deliverables.length ? spec.deliverables : Object.keys(spec.files)
+        const parts = []
+        if (spec.explanation) {
+            parts.push(`<p>${escapeHtml(spec.explanation).replace(/\n/g, '<br>')}</p>`)
+        }
+
+        const uploaded = []
+        const textFiles = []
+        for (const name of names) {
+            let buffer
+            try {
+                buffer = await fs.readFile(path.join(workdir, name))
+            } catch (e) {
+                continue
+            }
+            const ext = name.split('.').pop().toLowerCase()
+            if (IMAGE_EXTENSIONS.has(ext)) {
+                if (!uploadImage) continue
+                const url = await uploadImage(buffer, path.basename(name))
+                parts.push(`<p><img src="${url}" class="ans-ued-img"></p>`)
+                continue
+            }
+            const file = await uploadFile(buffer, path.basename(name))
+            uploaded.push(file)
+            textFiles.push(name)
+            parts.push(`<p>提交文件：<a href="${file.url}" target="_blank">${escapeHtml(file.name)}</a></p>`)
+        }
+
+        if (textFiles.length > 1 || (/zip|压缩包|压缩文件/i.test(question.text || '') && textFiles.length >= 1)) {
+            const zipPath = await zipFiles(workdir, textFiles, '作业附件.zip')
+            const zipFile = await uploadFile(await fs.readFile(zipPath), '作业附件.zip')
+            parts.push(`<p>打包下载：<a href="${zipFile.url}" target="_blank">作业附件.zip</a></p>`)
+        }
+
+        if (!uploaded.length && !parts.some(part => part.includes('<img'))) {
+            throw new Error('没有生成可提交的文件')
+        }
+
+        const answerHtml = parts.join('\n')
+        const field = question.answerField || `answer${question.id}`
+        return {
+            answerHtml,
+            answerValue: { [field]: answerHtml },
+            files: uploaded
+        }
+    } finally {
+        await fs.rm(workdir, { recursive: true, force: true })
+    }
+}
+
 // 求解单道题
 export async function solveQuestion(question, plan, options = {}) {
     if (isChoiceType(question.type)) {
@@ -385,6 +571,12 @@ export async function solveQuestion(question, plan, options = {}) {
             ...await solveProgramQuestion(question, plan, options)
         }
     }
+    if (isFileDeliverable(plan) || isOtherType(question.type) || wantsFileSubmission(question.text)) {
+        return {
+            deliverable: plan.deliverable || 'files',
+            ...await solveFileQuestion(question, plan, options)
+        }
+    }
     if (plan.needCode) {
         return {
             deliverable: plan.deliverable || 'code',
@@ -392,7 +584,7 @@ export async function solveQuestion(question, plan, options = {}) {
         }
     }
     const solved = await solveTextQuestion(question, plan, options)
-    const isDoc = ['docx', 'pptx', 'pdf', 'image'].includes(plan.deliverable)
+    const isDoc = plan.deliverable === 'image'
     return {
         deliverable: plan.deliverable || 'text',
         fallbackToText: isDoc,
@@ -401,7 +593,7 @@ export async function solveQuestion(question, plan, options = {}) {
 }
 
 // 逐题求解，选择题按批处理，单题失败不影响其他题
-export async function solveWork(detail, planResult, { onProgress, uploadImage } = {}) {
+export async function solveWork(detail, planResult, { onProgress, uploadImage, uploadFile } = {}) {
     const plans = new Map(planResult.plans.map(plan => [plan.questionId, plan]))
     const sharedImages = collectWorkImages(detail)
     const results = []
@@ -438,7 +630,7 @@ export async function solveWork(detail, planResult, { onProgress, uploadImage } 
 
         onProgress?.(question, index + 1, questions.length)
         try {
-            const solved = await solveQuestion(question, plan, { uploadImage, sharedImages })
+            const solved = await solveQuestion(question, plan, { uploadImage, uploadFile, sharedImages })
             results.push({
                 questionId: question.id,
                 type: question.type,
