@@ -1,4 +1,4 @@
-import axios from 'axios'
+import { http } from './http.js'
 import qs from 'qs'
 import * as cheerio from 'cheerio'
 import { commonHeaders } from './headers.js'
@@ -32,7 +32,7 @@ const decodeAttachMeta = (name) => {
 
 // 获取课程列表
 export async function getCourses() {
-    const res = await axios.post('https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata', qs.stringify({
+    const res = await http.post('https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata', qs.stringify({
         courseType: 1,
         courseFolderId: 0,
         pageHeader: -1,
@@ -56,6 +56,10 @@ export async function getCourses() {
             cpi: $el.find('.curPersonId').val() || ''
         })
     })
+
+    if (!courses.length && !$('#stuNormalCourseListDiv').length) {
+        throw new Error('没有获取到课程，登录态可能已失效，请用 login 命令更新 Cookie')
+    }
     return courses
 }
 
@@ -64,7 +68,7 @@ async function getWorkEnc(course) {
     const jar = createCookieJar()
     const headers = () => ({ ...commonHeaders, cookie: jar.value() })
 
-    const res = await axios.get(`${HOST}/visit/stucoursemiddle`, {
+    const res = await http.get(`${HOST}/visit/stucoursemiddle`, {
         headers: headers(),
         params: {
             courseid: course.courseId,
@@ -80,7 +84,7 @@ async function getWorkEnc(course) {
     jar.absorb(res.headers['set-cookie'])
     if (!res.headers.location) throw new Error('无法进入课程主页，请检查 cookie 是否有效')
 
-    const home = await axios.get(res.headers.location, { headers: headers(), responseType: 'text' })
+    const home = await http.get(res.headers.location, { headers: headers(), responseType: 'text' })
     jar.absorb(home.headers['set-cookie'])
     const workEnc = cheerio.load(home.data)('#workEnc').val()
     if (!workEnc) throw new Error('课程主页中未找到作业入口参数')
@@ -90,7 +94,7 @@ async function getWorkEnc(course) {
 // 获取某课程的作业列表
 export async function getWorks(course) {
     const enc = await getWorkEnc(course)
-    const res = await axios.get(`${HOST}/mooc2/work/list`, {
+    const res = await http.get(`${HOST}/mooc2/work/list`, {
         headers: commonHeaders,
         params: {
             courseId: course.courseId,
@@ -118,17 +122,27 @@ export async function getWorks(course) {
     return works
 }
 
-// 获取作业详情（未交跳到 dowork，已交跳到 view）
-export async function getWorkDetail(taskUrl) {
-    const task = await axios.get(taskUrl, {
+// 打开作业页：自动跟随 task 跳转，已交进 view，未交进 dowork
+export async function resolveWorkPage(taskUrl) {
+    const task = await http.get(taskUrl, {
         headers: commonHeaders,
         responseType: 'text',
         maxRedirects: 0,
         validateStatus: () => true
     })
     const detailUrl = task.headers.location || taskUrl
-    const res = await axios.get(detailUrl, { headers: commonHeaders, responseType: 'text' })
-    const $ = cheerio.load(res.data)
+    const res = await http.get(detailUrl, { headers: commonHeaders, responseType: 'text' })
+    return {
+        detailUrl,
+        mode: detailUrl.includes('/work/view') ? 'view' : 'dowork',
+        html: res.data,
+        $: cheerio.load(res.data)
+    }
+}
+
+// 获取作业详情（未交跳到 dowork，已交跳到 view）
+export async function getWorkDetail(taskUrl) {
+    const { $, detailUrl, mode } = await resolveWorkPage(taskUrl)
 
     const questions = []
     $('.singleQuesId').each((_, el) => {
@@ -179,18 +193,53 @@ export async function getWorkDetail(taskUrl) {
         }).get().filter(Boolean)
 
         const typeName = $q.attr('typeName') || $q.attr('typename') || $q.find('.colorShallow').first().text().replace(/[()（）]/g, '')
+        const id = $q.attr('data') || ''
+        const answerType = $q.find(`input[name="answertype${id}"]`).val() || ''
+
+        // 填空题：每个空对应一个 answerEditor<题目id><序号> 编辑器
+        const blanks = []
+        $q.find('textarea').each((_, textarea) => {
+            const name = $(textarea).attr('name') || ''
+            const match = name.match(new RegExp(`^answerEditor${id}(\\d+)$`))
+            if (!match) return
+            const label = $(textarea).closest('.Answer').find('.tiankong').text().trim()
+            blanks.push({
+                name,
+                index: Number(match[1]),
+                label: label || `第${match[1]}空`
+            })
+        })
+        blanks.sort((a, b) => a.index - b.index)
+
+        // 简答题/程序题等单编辑器题目的答案字段
+        const answerField = $q.find(`textarea[name="answer${id}"]`).length ? `answer${id}` : ''
+
+        // 选择题/判断题选项
+        const options = $q.find('.answerBg').map((_, option) => {
+            const $option = $(option)
+            const $num = $option.find('.num_option, .num_option_dx').first()
+            return {
+                label: $num.text().trim(),
+                value: $num.attr('data') || '',
+                text: $option.find('.answer_p').text().trim()
+            }
+        }).get()
 
         questions.push({
-            id: $q.attr('data') || '',
+            id,
             type: typeName.trim(),
             text,
             images,
-            attachments
+            attachments,
+            answerType,
+            answerField,
+            blanks,
+            options
         })
     })
 
     return {
-        mode: detailUrl.includes('/work/view') ? 'view' : 'dowork',
+        mode,
         url: detailUrl,
         questions
     }

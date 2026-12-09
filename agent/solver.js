@@ -1,0 +1,462 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { http } from '../utilis/http.js'
+import { chat, parseJson, userContent } from './llm.js'
+import { collectAttachments, collectWorkImages, isBlankType, isChoiceType, isProgramType } from './planner.js'
+import { runInSandbox } from './sandbox.js'
+import { commonHeaders } from '../utilis/headers.js'
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'])
+
+const TEXT_SYSTEM_PROMPT = `你是学生，正在交作业。用学生平时写作业的方式直接作答，不要任何模板化格式。
+只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{ "answerHtml": "答案" }
+要求：
+- 像学生交作业：直接写答案内容，不要“结论先行”“解题思路”“步骤如下”“检查收尾”这类标题或套话。
+- 只用 <p> 分段，需要换行用 <br>；不要用加粗、标题、列表、表格，除非题目明确要求罗列或画表。
+- 不要以“解：”“答：”开头，不要写“请补充信息”“请提供课本版本”这类追问。
+- 题目信息不足时，用一两句话写下能确定的内容，不要长篇解释缺什么。
+- 题目图片会作为图片输入一起提供，请直接阅读图片里的题目、代码或表格。
+- 附件内容只能作为依据，不要编造附件里没有的数据。
+- 不要输出 <html>/<body>，不要使用 Markdown 代码围栏。`
+
+const CODE_SYSTEM_PROMPT = `你是作业求解助手，需要编写代码解决题目。只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{
+  "language": "python",
+  "setup": "安装依赖的命令，没有就填空字符串",
+  "files": { "main.py": "完整代码" },
+  "command": "运行命令，例如 python main.py",
+  "explanation": "一两句话说明做了什么，不要写标题"
+}
+要求：
+- 题目图片会作为图片输入一起提供，请直接阅读图片里的题目、代码或数据。
+- 题目附件已经放在工作目录，文件名见 availableFiles，运行时可直接读取。
+- 所有输出文件写到当前工作目录（/work），不要写绝对路径。
+- 代码必须能非交互运行，不要使用 input()、plt.show() 等阻塞调用。
+- 如果题目要求图片，把图片保存成 png 文件。`
+
+const CHOICE_SYSTEM_PROMPT = `你是学生，正在做选择题或判断题。根据题目、选项和图片选出正确答案。
+只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{ "answers": [ { "id": "题目id", "answer": "A" } ] }
+要求：
+- 单选题只给一个选项字母；多选题给多个字母并按字母顺序拼在一起，如 "ABC"；判断题写 "对" 或 "错"。
+- id 必须原样使用输入里的题目 id。
+- 每道题都要给出答案，不要遗漏。`
+
+const BLANK_SYSTEM_PROMPT = `你是学生，正在做填空题。题目有多个空，需要按顺序填写。
+只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{ "answers": ["第一个空的内容", "第二个空的内容"] }
+要求：
+- 数组长度必须和空的数量一致，顺序与题目一致。
+- 每项只写该空要填的内容，不要带“第1空”“答：”这类前缀。
+- 内容像学生手写作业一样直接，不要排版，不要加粗或列表。
+- 题目图片会作为图片输入一起提供，请直接阅读。
+- 如果某个空确实无从判断，写最合理的简短内容，不要写“请补充信息”。`
+
+const PROGRAM_SYSTEM_PROMPT = `你是学生，正在做程序题。题目给出的是一个需要写代码实现的要求。
+只输出一个 JSON 对象，不要输出解释或 Markdown，格式：
+{ "answerHtml": "答案" }
+要求：
+- 直接给出实现结果：先用一两句话说明做了什么，再按文件列出关键代码。
+- 代码放在 <pre> 标签里，文件名用文字写在代码前，不要用 Markdown 代码围栏。
+- 代码要完整、能照着建工程，不要用“略”“同上”省略。
+- 不要写“解题思路”“步骤”“总结”这类标题，不要客套话。
+- 题目图片会作为图片输入一起提供，请直接阅读。`
+
+const escapeHtml = (value) => String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+
+function sanitizeFilename(name, fallback) {
+    const base = path.basename(String(name || '')).replace(/[<>:"|?*\x00-\x1f]/g, '_')
+    return base || fallback
+}
+
+async function downloadAttachments(question, workdir) {
+    const files = []
+    for (let i = 0; i < (question.attachments || []).length; i++) {
+        const attachment = question.attachments[i]
+        if (!attachment.url) continue
+        const name = sanitizeFilename(attachment.name, `attachment-${i + 1}`)
+        const res = await http.get(attachment.url, {
+            headers: commonHeaders,
+            responseType: 'arraybuffer',
+            timeout: 30000,
+            maxContentLength: 20 * 1024 * 1024
+        })
+        await fs.writeFile(path.join(workdir, name), Buffer.from(res.data))
+        files.push(name)
+    }
+    return files
+}
+
+function normalizeChoice(question, raw) {
+    const labels = (question.options || []).map(option => String(option.label || '').toUpperCase()).filter(Boolean)
+    const text = String(raw ?? '').trim()
+
+    if (/判断/.test(question.type || '')) {
+        const value = text.toLowerCase()
+        // 页面内部存的是 true/false，展示成对/错
+        if (['对', '正确', 'true', 'a', '√', 't', 'yes', '是'].includes(value)) return 'true'
+        if (['错', '错误', 'false', 'b', '×', 'f', 'no', '否'].includes(value)) return 'false'
+        return ''
+    }
+
+    let tokens
+    if (Array.isArray(raw)) {
+        tokens = raw.map(String)
+    } else {
+        const upper = text.toUpperCase()
+        tokens = /^[A-Z]+$/.test(upper) ? upper.split('') : upper.split(/[^A-Z]+/).filter(Boolean)
+    }
+    const letters = [...new Set(tokens.flatMap(token => {
+        const value = token.trim().toUpperCase()
+        if (labels.includes(value)) return [value]
+        // 兼容模型把多个字母拼成一个 token 的情况
+        if (/^[A-Z]+$/.test(value)) return value.split('').filter(char => labels.includes(char))
+        return []
+    }))]
+    letters.sort((a, b) => labels.indexOf(a) - labels.indexOf(b))
+    if (/多选/.test(question.type || '')) return letters.join('')
+    return letters[0] || ''
+}
+
+// 批量作答选择题/判断题，返回 Map<题目id, { answerValue, answerHtml }>
+async function solveChoiceBatch(questions, { sharedImages = [] } = {}) {
+    const payload = questions.map(question => ({
+        id: question.id,
+        type: question.type,
+        text: question.text,
+        options: (question.options || []).map(option => ({ label: option.label, text: option.text })),
+        images: question.images || []
+    }))
+    const images = [...new Set([...sharedImages, ...questions.flatMap(question => question.images || [])])]
+
+    const content = await chat([
+        { role: 'system', content: CHOICE_SYSTEM_PROMPT },
+        { role: 'user', content: await userContent(JSON.stringify(payload, null, 2), images) }
+    ])
+    const data = parseJson(content)
+    const list = Array.isArray(data.answers) ? data.answers : []
+    const rawById = new Map(list.map(item => [String(item.id || ''), item.answer]))
+
+    const result = new Map()
+    for (const question of questions) {
+        const value = normalizeChoice(question, rawById.get(question.id))
+        if (!value) continue
+        const display = /判断/.test(question.type || '')
+            ? (value === 'true' ? '对' : '错')
+            : value
+        result.set(question.id, {
+            answerValue: value,
+            answerHtml: `<p>${escapeHtml(display)}</p>`
+        })
+    }
+    return result
+}
+
+
+// 填空题：按页面上的空顺序逐空作答，返回 { answerEditor<qid><n>: 内容 }
+async function solveBlankQuestion(question, plan, { sharedImages = [] } = {}) {
+    const blanks = question.blanks || []
+    if (!blanks.length) throw new Error('页面中没有找到填空题的作答项')
+
+    const attachments = await collectAttachments(question)
+    const images = [...new Set([...sharedImages, ...(question.images || [])])]
+    const content = await chat([
+        { role: 'system', content: BLANK_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: await userContent(JSON.stringify({
+                questionType: question.type,
+                questionText: question.text,
+                blankCount: blanks.length,
+                blankLabels: blanks.map(blank => blank.label),
+                images: question.images || [],
+                sharedImages,
+                attachments,
+                plan
+            }, null, 2), images)
+        }
+    ])
+    const data = parseJson(content)
+    const raw = Array.isArray(data.answers) ? data.answers : []
+    const values = blanks.map((blank, index) => {
+        const item = raw[index]
+        if (item && typeof item === 'object') return String(item.answer ?? item.content ?? '').trim()
+        return String(item ?? '').trim()
+    })
+    if (values.every(value => !value)) throw new Error('模型没有返回填空答案')
+
+    const answerValue = {}
+    blanks.forEach((blank, index) => {
+        answerValue[blank.name] = values[index] || ''
+    })
+    const answerHtml = blanks.map((blank, index) =>
+        `<p>${escapeHtml(blank.label)}：${escapeHtml(values[index] || '')}</p>`
+    ).join('\n')
+
+    return { answerHtml, answerValue }
+}
+
+// 程序题：题目通常是写一个项目，这里生成文字说明和关键代码
+async function solveProgramQuestion(question, plan, { sharedImages = [] } = {}) {
+    const attachments = await collectAttachments(question)
+    const images = [...new Set([...sharedImages, ...(question.images || [])])]
+    const content = await chat([
+        { role: 'system', content: PROGRAM_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: await userContent(JSON.stringify({
+                questionType: question.type,
+                questionText: question.text,
+                images: question.images || [],
+                sharedImages,
+                attachments,
+                plan
+            }, null, 2), images)
+        }
+    ])
+    const data = parseJson(content)
+    const answerHtml = String(data.answerHtml || '').trim()
+    if (!answerHtml) throw new Error('模型没有返回程序题答案')
+
+    const field = question.answerField || `answer${question.id}`
+    return { answerHtml, answerValue: { [field]: answerHtml } }
+}
+
+async function solveTextQuestion(question, plan, { sharedImages = [] } = {}) {
+    const attachments = await collectAttachments(question)
+    const images = [...new Set([...sharedImages, ...(question.images || [])])]
+    const content = await chat([
+        { role: 'system', content: TEXT_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: await userContent(JSON.stringify({
+                questionType: question.type,
+                questionText: question.text,
+                images: question.images || [],
+                sharedImages,
+                attachments,
+                plan
+            }, null, 2), images)
+        }
+    ])
+    let data
+    try {
+        data = parseJson(content)
+    } catch (e) {
+        // 模型偶尔直接返回 HTML 而不包 JSON，这里兼容一下
+        if (/<(p|br|pre|div)\b/i.test(content)) data = { answerHtml: content }
+        else throw e
+    }
+    const answerHtml = String(data.answerHtml || '').trim()
+    if (!answerHtml) throw new Error('模型没有返回答案内容')
+
+    // 只拦截特别长的“请补充信息”模板，短句回答保留
+    const plain = answerHtml.replace(/<[^>]+>/g, '').replace(/\s+/g, '')
+    const metaAnswer = /请补充|请提供|请把.*题干|课本版本|没有提供.{0,12}(题干|题目|图片)|没有附上.{0,12}(题目|题干|图片|课本)|看不到.{0,8}(题目|题干)|没法写|无法作答|无法给出.{0,6}答案/
+    if (plain.length > 200 && metaAnswer.test(plain)) {
+        throw new Error('题目缺少题干或图片，模型无法给出有效答案')
+    }
+    return { answerHtml, answerValue: answerHtml }
+}
+
+async function requestCodeSpec(question, plan, availableFiles, feedback, sharedImages = []) {
+    const attachments = await collectAttachments(question)
+    const images = [...new Set([...sharedImages, ...(question.images || [])])]
+    const content = await chat([
+        { role: 'system', content: CODE_SYSTEM_PROMPT },
+        {
+            role: 'user',
+            content: await userContent(JSON.stringify({
+                questionType: question.type,
+                questionText: question.text,
+                images: question.images || [],
+                sharedImages,
+                attachments,
+                availableFiles,
+                plan,
+                previousError: feedback || undefined
+            }, null, 2), images)
+        }
+    ])
+    const spec = parseJson(content)
+    const files = {}
+    for (const [name, code] of Object.entries(spec.files || {})) {
+        files[sanitizeFilename(name, 'main.txt')] = String(code)
+    }
+    const command = String(spec.command || '').trim()
+    if (!command) throw new Error('模型没有返回运行命令')
+    if (!Object.keys(files).length) throw new Error('模型没有返回代码文件')
+    return {
+        language: String(spec.language || plan.language || 'python').toLowerCase(),
+        setup: String(spec.setup || '').trim(),
+        files,
+        command,
+        explanation: String(spec.explanation || '').trim()
+    }
+}
+
+async function solveCodeQuestion(question, plan, { uploadImage, sharedImages = [] } = {}) {
+    const workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cx-solve-'))
+    try {
+        const availableFiles = await downloadAttachments(question, workdir)
+
+        let spec
+        let run
+        let feedback = ''
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            spec = await requestCodeSpec(question, plan, availableFiles, feedback, sharedImages)
+            run = await runInSandbox({
+                language: spec.language,
+                files: spec.files,
+                setup: spec.setup,
+                command: spec.command,
+                workdir
+            })
+            if (run.exitCode === 0) break
+            feedback = `exit=${run.exitCode}${run.timedOut ? '（超时）' : ''}\nstdout:\n${run.stdout.slice(-2000)}\nstderr:\n${run.stderr.slice(-2000)}`
+        }
+
+        if (run.exitCode !== 0) {
+            throw new Error(`代码执行失败：${(run.stderr || run.stdout || '未知错误').slice(0, 500)}`)
+        }
+
+        const parts = []
+        if (spec.explanation) {
+            parts.push(`<p>${escapeHtml(spec.explanation).replace(/\n/g, '<br>')}</p>`)
+        }
+        for (const [name, code] of Object.entries(spec.files)) {
+            parts.push(`<p>代码（${escapeHtml(name)}）：</p><pre>${escapeHtml(code)}</pre>`)
+        }
+        const stdout = run.stdout.trim()
+        if (stdout) {
+            parts.push(`<p>运行结果：</p><pre>${escapeHtml(stdout)}</pre>`)
+        }
+
+        for (const output of run.outputs) {
+            const ext = output.name.split('.').pop().toLowerCase()
+            if (!IMAGE_EXTENSIONS.has(ext) || !output.base64) continue
+            if (uploadImage) {
+                const url = await uploadImage(Buffer.from(output.base64, 'base64'), path.basename(output.name))
+                parts.push(`<p><img src="${url}" class="ans-ued-img"></p>`)
+            } else {
+                parts.push(`<p>（输出图片 ${escapeHtml(output.name)} 未上传）</p>`)
+            }
+        }
+
+        return {
+            answerHtml: parts.join('\n'),
+            answerValue: parts.join('\n'),
+            code: spec.files,
+            run: {
+                exitCode: run.exitCode,
+                stdout: run.stdout,
+                stderr: run.stderr,
+                mode: run.mode
+            },
+            outputs: run.outputs.map(output => ({ name: output.name, size: output.size }))
+        }
+    } finally {
+        await fs.rm(workdir, { recursive: true, force: true })
+    }
+}
+
+// 求解单道题
+export async function solveQuestion(question, plan, options = {}) {
+    if (isChoiceType(question.type)) {
+        const solvedMap = await solveChoiceBatch([question], options)
+        const solved = solvedMap.get(question.id)
+        if (!solved) throw new Error('模型没有返回有效答案')
+        return { deliverable: 'text', ...solved }
+    }
+    if (isBlankType(question)) {
+        return {
+            deliverable: 'text',
+            ...await solveBlankQuestion(question, plan, options)
+        }
+    }
+    if (isProgramType(question.type)) {
+        return {
+            deliverable: 'text',
+            ...await solveProgramQuestion(question, plan, options)
+        }
+    }
+    if (plan.needCode) {
+        return {
+            deliverable: plan.deliverable || 'code',
+            ...await solveCodeQuestion(question, plan, options)
+        }
+    }
+    const solved = await solveTextQuestion(question, plan, options)
+    const isDoc = ['docx', 'pptx', 'pdf', 'image'].includes(plan.deliverable)
+    return {
+        deliverable: plan.deliverable || 'text',
+        fallbackToText: isDoc,
+        ...solved
+    }
+}
+
+// 逐题求解，选择题按批处理，单题失败不影响其他题
+export async function solveWork(detail, planResult, { onProgress, uploadImage } = {}) {
+    const plans = new Map(planResult.plans.map(plan => [plan.questionId, plan]))
+    const sharedImages = collectWorkImages(detail)
+    const results = []
+    const questions = detail.questions
+    let index = 0
+
+    while (index < questions.length) {
+        const question = questions[index]
+        const plan = plans.get(question.id) || {}
+
+        // 连续的选择题/判断题合并成一批
+        if (isChoiceType(question.type)) {
+            const batch = []
+            while (index < questions.length && isChoiceType(questions[index].type) && batch.length < 20) {
+                batch.push(questions[index])
+                onProgress?.(questions[index], index + 1, questions.length)
+                index++
+            }
+            try {
+                const solvedMap = await solveChoiceBatch(batch, { sharedImages })
+                for (const item of batch) {
+                    const solved = solvedMap.get(item.id)
+                    results.push(solved
+                        ? { questionId: item.id, type: item.type, deliverable: 'text', ...solved }
+                        : { questionId: item.id, type: item.type, error: '模型没有返回该题答案' })
+                }
+            } catch (error) {
+                for (const item of batch) {
+                    results.push({ questionId: item.id, type: item.type, error: error.message })
+                }
+            }
+            continue
+        }
+
+        onProgress?.(question, index + 1, questions.length)
+        try {
+            const solved = await solveQuestion(question, plan, { uploadImage, sharedImages })
+            results.push({
+                questionId: question.id,
+                type: question.type,
+                ...solved
+            })
+        } catch (error) {
+            results.push({
+                questionId: question.id,
+                type: question.type,
+                error: error.message
+            })
+        }
+        index++
+    }
+
+    return {
+        url: detail.url,
+        mode: detail.mode,
+        results
+    }
+}

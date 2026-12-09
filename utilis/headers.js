@@ -1,6 +1,8 @@
 // utilis/headers.js
 
-// ====== 只改这里就能更新登录态 ======
+// 不要在这里写死 Cookie。
+// 登录态统一放在项目根目录的 .session.json（已被 .gitignore 忽略），
+// 通过 `node index.js login --cookie "..."` 写入。
 export const cookie = ''
 
 // ====== 通用 headers，引用上面的 cookie ======
